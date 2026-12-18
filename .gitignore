@@ -1,0 +1,15 @@
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+.env
+*.env
+*.pem
+*.key
+.aws-sam/
+frontend/node_modules/
+frontend/dist/
+*.log
+.DS_Store
+Thumbs.db

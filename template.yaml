@@ -1,0 +1,201 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  AI-Based Resume Ranking and Candidate Filtering Platform
+  Serverless backend using API Gateway HTTP API, AWS Lambda, Amazon S3 (pre-signed uploads),
+  Amazon DynamoDB, and Amazon CloudWatch Logs & Alarms.
+
+Parameters:
+  JwtSecretKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Secret key used to sign JWT tokens (at least 16 characters).
+  AllowedOrigin:
+    Type: String
+    Default: "*"
+    Description: Allowed CORS origin for the React frontend (set to your frontend URL in production).
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 512
+    Environment:
+      Variables:
+        JWT_SECRET_KEY: !Ref JwtSecretKey
+        S3_BUCKET_NAME: !Ref ResumeBucket
+        DYNAMODB_USERS_TABLE: !Ref UsersTable
+        DYNAMODB_CANDIDATES_TABLE: !Ref CandidatesTable
+        DYNAMODB_HISTORY_TABLE: !Ref UploadHistoryTable
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+        MAX_UPLOAD_MB: "5"
+
+Resources:
+  ResumeBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders: ["*"]
+            AllowedMethods: [PUT, GET, HEAD]
+            AllowedOrigins: [!Ref AllowedOrigin]
+            ExposedHeaders: [ETag]
+            MaxAge: 300
+      Tags:
+        - Key: Project
+          Value: ResumeRankingAI
+
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ResumeRanking_Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: EmailIndex
+          KeySchema:
+            - AttributeName: email
+              KeyType: HASH
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: ResumeRankingAI
+
+  CandidatesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ResumeRanking_Candidates
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: candidate_id
+          AttributeType: S
+        - AttributeName: owner_user_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: candidate_id
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: OwnerIndex
+          KeySchema:
+            - AttributeName: owner_user_id
+              KeyType: HASH
+            - AttributeName: created_at
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      Tags:
+        - Key: Project
+          Value: ResumeRankingAI
+
+  UploadHistoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ResumeRanking_UploadHistory
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: owner_user_id
+          AttributeType: S
+        - AttributeName: uploaded_at_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: owner_user_id
+          KeyType: HASH
+        - AttributeName: uploaded_at_id
+          KeyType: RANGE
+      Tags:
+        - Key: Project
+          Value: ResumeRankingAI
+
+  ResumeApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref AllowedOrigin
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - DELETE
+          - OPTIONS
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: ResumeRanking-ApiFunction
+      CodeUri: .
+      Handler: lambda_function.api_handler
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Ref ResumeBucket
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref CandidatesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UploadHistoryTable
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ResumeApi
+            Path: /api/{proxy+}
+            Method: ANY
+      Tags:
+        Project: ResumeRankingAI
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/ResumeRanking-ApiFunction
+      RetentionInDays: 14
+
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: ResumeRanking-ApiErrors
+      AlarmDescription: Alerts when ResumeRanking Lambda records errors.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ApiFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+Outputs:
+  ApiEndpointUrl:
+    Description: API Gateway HTTP API endpoint URL
+    Value: !Sub "https://${ResumeApi}.execute-api.${AWS::Region}.amazonaws.com"
+  ResumeBucketName:
+    Description: S3 Bucket for direct pre-signed resume uploads
+    Value: !Ref ResumeBucket
+  CloudWatchLogGroupName:
+    Description: CloudWatch Log Group for Lambda monitoring
+    Value: !Ref ApiLogGroup
